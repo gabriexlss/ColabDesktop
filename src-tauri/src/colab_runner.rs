@@ -71,7 +71,7 @@ impl Drop for TempScriptGuard {
 impl ColabRunner {
     pub fn new(colab_path: Option<String>, wsl_distro: Option<String>) -> Self {
         let colab_path = colab_path
-            .map(|s| s.trim().to_string())
+            .map(|s| normalize_colab_path(&s))
             .filter(|s| !s.is_empty());
         let wsl_distro = wsl_distro
             .map(|s| s.trim().to_string())
@@ -86,32 +86,43 @@ impl ColabRunner {
         #[cfg(target_os = "windows")]
         {
             let distros = list_wsl_distros().await;
-            let active_distro = self.wsl_distro.clone().or_else(|| distros.first().cloned());
-            let probe = self
-                .run_capture(&["version".to_string()])
-                .await
-                .ok()
-                .filter(|o| o.exit_code == 0);
-            let colab_version = probe
-                .as_ref()
-                .map(|o| o.stdout.trim().to_string())
-                .filter(|s| !s.is_empty());
+            let mut active_distro = self.wsl_distro.clone();
+            let mut probe =
+                probe_wsl_colab(self.wsl_distro.as_deref(), self.colab_path.as_deref()).await;
 
-            let resolved = if colab_version.is_some() {
-                Some(
-                    self.colab_path
-                        .clone()
-                        .unwrap_or_else(|| "colab (WSL 2)".to_string()),
-                )
-            } else {
-                None
+            if probe.is_none() && self.wsl_distro.is_none() {
+                for distro in &distros {
+                    if distro.to_lowercase().starts_with("docker-desktop") {
+                        continue;
+                    }
+                    if let Some(found) =
+                        probe_wsl_colab(Some(distro.as_str()), self.colab_path.as_deref()).await
+                    {
+                        active_distro = Some(distro.clone());
+                        probe = Some(found);
+                        break;
+                    }
+                }
+            }
+
+            if active_distro.is_none() {
+                active_distro = distros
+                    .iter()
+                    .find(|d| !d.to_lowercase().starts_with("docker-desktop"))
+                    .cloned()
+                    .or_else(|| distros.first().cloned());
+            }
+
+            let (resolved, colab_version) = match probe {
+                Some((bin, ver)) => (Some(bin), ver),
+                None => (None, None),
             };
 
             EnvironmentInfo {
                 os: "windows".to_string(),
                 is_windows: true,
                 label: "Windows + WSL 2".to_string(),
-                colab_found: colab_version.is_some(),
+                colab_found: resolved.is_some(),
                 colab_version,
                 resolved_binary: resolved,
                 wsl_distros: distros,
@@ -231,12 +242,10 @@ impl ColabRunner {
         #[cfg(target_os = "windows")]
         {
             let tmp_remote = format!("/tmp/colab_desktop_{}.py", uuid::Uuid::new_v4());
-            let bin_expr = wsl_colab_binary_expr(self.colab_path.as_deref());
-            let wrapper = format!(
-                "umask 077; TMPF={}; trap 'rm -f \"$TMPF\"' EXIT; cat > \"$TMPF\" && {} exec -s {} -f \"$TMPF\"",
-                shell_escape(&tmp_remote),
-                bin_expr,
-                shell_escape(session_name),
+            let wrapper = build_wsl_exec_script_wrapper(
+                self.colab_path.as_deref(),
+                &tmp_remote,
+                session_name,
             );
             let wsl_args = build_wsl_command_args(self.wsl_distro.as_deref(), &wrapper);
             let mut cmd = Command::new("wsl.exe");
@@ -302,10 +311,53 @@ async fn list_wsl_distros() -> Vec<String> {
         return Vec::new();
     };
     decode_wsl_output(&out.stdout)
+        .replace('\0', "")
         .lines()
         .map(|l| l.trim().trim_start_matches('\u{feff}').to_string())
         .filter(|l| !l.is_empty())
         .collect()
+}
+
+#[cfg(target_os = "windows")]
+async fn probe_wsl_colab(
+    wsl_distro: Option<&str>,
+    colab_path: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let resolve = build_wsl_colab_resolve_snippet(colab_path);
+    let script = format!(
+        "{resolve}\nprintf 'BIN:%s\\n' \"$COLAB_BIN\"\nver=\"$(\"$COLAB_BIN\" version 2>&1 || true)\"\nprintf 'VER:%s\\n' \"$ver\""
+    );
+    let wsl_args = build_wsl_command_args(wsl_distro, &script);
+    let mut cmd = Command::new("wsl.exe");
+    configure_windows_command(&mut cmd);
+    cmd.args(&wsl_args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let out = cmd.output().await.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+
+    let stdout = decode_wsl_output(&out.stdout);
+    let mut bin: Option<String> = None;
+    let mut ver: Option<String> = None;
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(b) = trimmed.strip_prefix("BIN:") {
+            let b = b.trim();
+            if !b.is_empty() {
+                bin = Some(b.to_string());
+            }
+        } else if let Some(v) = trimmed.strip_prefix("VER:") {
+            let v = v.trim();
+            if !v.is_empty() {
+                ver = Some(v.to_string());
+            }
+        }
+    }
+
+    bin.map(|b| (b, ver))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -524,14 +576,76 @@ pub fn redact_secrets(input: &str, secrets: &[String]) -> String {
     output
 }
 
+/// Normalizes user-provided `colab` binary paths across Linux/macOS and WSL 2.
+/// Fixes common mistakes like `~/home/user/.local/bin/colab`, WSL UNC paths
+/// (`\\wsl.localhost\Ubuntu\home\user\...`), surrounding quotes, or directory paths.
+pub fn normalize_colab_path(raw: &str) -> String {
+    let mut cleaned = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+
+    let mut owned = cleaned.to_string();
+
+    // Convert WSL UNC paths like \\wsl.localhost\Ubuntu-24.04\home\user\.local\bin\colab
+    // or \\wsl$\Ubuntu-24.04\home\user\.local\bin\colab to POSIX absolute paths.
+    let lower = owned.to_lowercase();
+    for prefix in [
+        "\\\\wsl.localhost\\",
+        "\\\\wsl$\\",
+        "//wsl.localhost/",
+        "//wsl$/",
+    ] {
+        if lower.starts_with(prefix) {
+            let rest = owned[prefix.len()..].replace('\\', "/");
+            if let Some(slash_idx) = rest.find('/') {
+                owned = rest[slash_idx..].to_string();
+            }
+            break;
+        }
+    }
+
+    if owned.starts_with("~/")
+        || owned.starts_with("~\\")
+        || owned.starts_with("$HOME/")
+        || owned.starts_with("$HOME\\")
+        || owned.starts_with('/')
+    {
+        owned = owned.replace('\\', "/");
+    }
+
+    // Prevent `~/home/user/...` from expanding to `$HOME/home/user/...`.
+    for bad_prefix in [
+        "~/home/", "~/usr/", "~/opt/", "~/bin/", "~/var/", "~/root/", "~//",
+    ] {
+        if owned.starts_with(bad_prefix) {
+            let without_tilde = owned.strip_prefix('~').unwrap_or(&owned);
+            owned = format!("/{}", without_tilde.trim_start_matches('/'));
+            break;
+        }
+    }
+
+    cleaned = owned.trim();
+    if cleaned.len() > 1 {
+        cleaned = cleaned.trim_end_matches('/');
+    }
+
+    if cleaned.ends_with("/.local/bin") || cleaned.ends_with("/bin") {
+        format!("{cleaned}/colab")
+    } else {
+        cleaned.to_string()
+    }
+}
+
 #[allow(dead_code)]
 pub fn expand_tilde(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
+    let normalized = normalize_colab_path(path);
+    if let Some(rest) = normalized.strip_prefix("~/") {
         if let Some(home) = dirs::home_dir() {
             return home.join(rest).to_string_lossy().to_string();
         }
     }
-    path.to_string()
+    normalized
 }
 
 /// POSIX single-quote escaping safe for passing arguments into `bash -lc`.
@@ -545,37 +659,56 @@ pub fn shell_escape(arg: &str) -> String {
 }
 
 #[allow(dead_code)]
-pub fn wsl_colab_binary_expr(colab_path: Option<&str>) -> String {
-    match colab_path.map(str::trim).filter(|s| !s.is_empty()) {
+pub fn build_wsl_colab_resolve_snippet(colab_path: Option<&str>) -> String {
+    let path_setup = r#"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.pyenv/shims:$HOME/miniconda3/bin:$HOME/anaconda3/bin:/usr/local/bin:$PATH"
+[ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env" >/dev/null 2>&1 || true"#;
+
+    let normalized = colab_path
+        .map(normalize_colab_path)
+        .filter(|s| !s.is_empty());
+
+    match normalized {
         Some(custom) => {
-            if let Some(rest) = custom.strip_prefix("~/") {
-                format!("\"$HOME\"/{}", shell_escape(rest))
+            let assign = if let Some(rest) = custom.strip_prefix("~/") {
+                format!("COLAB_BIN=\"$HOME\"/{}", shell_escape(rest))
+            } else if let Some(rest) = custom.strip_prefix("$HOME/") {
+                format!("COLAB_BIN=\"$HOME\"/{}", shell_escape(rest))
             } else {
-                shell_escape(custom)
-            }
+                format!("COLAB_BIN={}", shell_escape(&custom))
+            };
+            format!(
+                "{path_setup}\n{assign}\n[ -x \"$COLAB_BIN\" ] || {{ echo \"Binário colab não encontrado em: $COLAB_BIN (deixe o caminho em branco nas Configurações para detecção automática)\" >&2; exit 127; }}"
+            )
         }
-        None => "PATH=\"$HOME/.local/bin:$PATH\" command -v colab >/dev/null 2>&1 && PATH=\"$HOME/.local/bin:$PATH\" colab || { echo 'colab not found in WSL PATH' >&2; exit 127; }".to_string(),
+        None => format!(
+            "{path_setup}\nCOLAB_BIN=\"$(command -v colab 2>/dev/null || true)\"\nif [ -z \"$COLAB_BIN\" ]; then\n  for cand in \"$HOME/.local/bin/colab\" \"$HOME/.local/share/uv/tools/google-colab-cli/bin/colab\" \"/usr/local/bin/colab\"; do\n    if [ -x \"$cand\" ]; then COLAB_BIN=\"$cand\"; break; fi\n  done\nfi\nif [ -z \"$COLAB_BIN\" ]; then\n  echo \"colab não encontrado no PATH do WSL ($HOME/.local/bin)\" >&2\n  exit 127\nfi"
+        ),
     }
 }
 
 #[allow(dead_code)]
 pub fn build_wsl_colab_line(colab_path: Option<&str>, args: &[String]) -> String {
+    let resolve = build_wsl_colab_resolve_snippet(colab_path);
     let joined_args = args
         .iter()
         .map(|a| shell_escape(a))
         .collect::<Vec<_>>()
         .join(" ");
-    match colab_path.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(custom) => {
-            let bin = if let Some(rest) = custom.strip_prefix("~/") {
-                format!("\"$HOME\"/{}", shell_escape(rest))
-            } else {
-                shell_escape(custom)
-            };
-            format!("{bin} {joined_args}")
-        }
-        None => format!("export PATH=\"$HOME/.local/bin:$PATH\"; exec colab {joined_args}"),
-    }
+    format!("{resolve}\nexec \"$COLAB_BIN\" {joined_args}")
+}
+
+#[allow(dead_code)]
+pub fn build_wsl_exec_script_wrapper(
+    colab_path: Option<&str>,
+    tmp_remote: &str,
+    session_name: &str,
+) -> String {
+    let resolve = build_wsl_colab_resolve_snippet(colab_path);
+    format!(
+        "{resolve}\numask 077\nTMPF={}\ntrap 'rm -f \"$TMPF\"' EXIT\ncat > \"$TMPF\" && \"$COLAB_BIN\" exec -s {} -f \"$TMPF\"",
+        shell_escape(tmp_remote),
+        shell_escape(session_name),
+    )
 }
 
 #[allow(dead_code)]
@@ -803,5 +936,54 @@ mod tests {
             &["tskey-auth-secret-1234".to_string()],
         );
         assert_eq!(redacted, "auth failed with ***");
+    }
+
+    #[test]
+    fn normalizes_duplicated_tilde_home_and_unc_paths() {
+        assert_eq!(
+            normalize_colab_path("~/home/gabriexlss/.local/bin/colab"),
+            "/home/gabriexlss/.local/bin/colab"
+        );
+        assert_eq!(
+            normalize_colab_path("~/.local/bin/colab"),
+            "~/.local/bin/colab"
+        );
+        assert_eq!(normalize_colab_path("~/.local/bin"), "~/.local/bin/colab");
+        assert_eq!(
+            normalize_colab_path(r"\\wsl.localhost\Ubuntu-24.04\home\user\.local\bin\colab"),
+            "/home/user/.local/bin/colab"
+        );
+        assert_eq!(
+            normalize_colab_path(r"  '/home/user/.local/bin/colab'  "),
+            "/home/user/.local/bin/colab"
+        );
+        assert_eq!(normalize_colab_path(r#"  ""  "#), "");
+    }
+
+    #[test]
+    fn wsl_exec_wrapper_sets_colab_bin_before_exec() {
+        let wrapper = build_wsl_exec_script_wrapper(None, "/tmp/test.py", "colab-llm");
+        assert!(wrapper.contains("COLAB_BIN="));
+        assert!(wrapper.contains("\"$COLAB_BIN\" exec -s 'colab-llm' -f \"$TMPF\""));
+        assert!(!wrapper.contains("exit 127; } exec"));
+    }
+
+    #[test]
+    fn wsl_colab_line_handles_tilde_home_and_auto() {
+        let args = vec!["usage".to_string()];
+
+        let auto_line = build_wsl_colab_line(None, &args);
+        assert!(auto_line.contains("command -v colab"));
+        assert!(auto_line.contains("exec \"$COLAB_BIN\" 'usage'"));
+
+        let tilde_line = build_wsl_colab_line(Some("~/.local/bin/colab"), &args);
+        assert!(tilde_line.contains("COLAB_BIN=\"$HOME\"/'.local/bin/colab'"));
+
+        let home_var_line = build_wsl_colab_line(Some("$HOME/.local/bin/colab"), &args);
+        assert!(home_var_line.contains("COLAB_BIN=\"$HOME\"/'.local/bin/colab'"));
+
+        let bad_tilde_home = build_wsl_colab_line(Some("~/home/user/.local/bin/colab"), &args);
+        assert!(bad_tilde_home.contains("COLAB_BIN='/home/user/.local/bin/colab'"));
+        assert!(!bad_tilde_home.contains("$HOME\"/'home/"));
     }
 }

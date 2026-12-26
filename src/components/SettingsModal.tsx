@@ -205,19 +205,39 @@ export function SettingsModal({
 
             {/* Colab binary path */}
             <div className="space-y-1.5">
-              <Label htmlFor="colab-path-input">
-                Caminho do binário colab (opcional)
-              </Label>
+              <div className="flex items-center justify-between">
+                <Label htmlFor="colab-path-input">
+                  Caminho do binário colab (opcional)
+                </Label>
+                {colabPath.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setColabPath("")}
+                    className="text-[11px] font-medium text-[#8ED5FF] hover:underline cursor-pointer"
+                  >
+                    Usar automático
+                  </button>
+                )}
+              </div>
               <Input
                 id="colab-path-input"
                 value={colabPath}
                 onChange={(e) => setColabPath(e.target.value)}
-                placeholder="~/.local/bin/colab"
+                placeholder="Deixe vazio para detectar automaticamente (ex.: ~/.local/bin/colab)"
                 className="font-mono text-xs"
               />
               <p className="text-[11px] text-[#87929A]">
-                Deixe em branco para detectar automaticamente no <code className="font-mono">PATH</code> ou em <code className="font-mono">~/.local/bin/colab</code>.
+                Deixe em branco para detectar automaticamente no{" "}
+                <code className="font-mono">PATH</code> ou em{" "}
+                <code className="font-mono">~/.local/bin/colab</code>. Se informar
+                caminho absoluto, comece com <code className="font-mono">/</code>{" "}
+                (sem <code className="font-mono">~/</code>).
               </p>
+              {environment?.resolvedBinary && (
+                <p className="font-mono text-[11px] text-[#4ADE80]">
+                  Detectado: {environment.resolvedBinary}
+                </p>
+              )}
             </div>
 
             {/* WSL Distro (Windows only) */}

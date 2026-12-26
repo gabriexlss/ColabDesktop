@@ -6,7 +6,9 @@ use serde_json::json;
 use tauri::ipc::Channel;
 use tauri::State;
 
-use crate::colab_runner::{emit_log, parse_colab_sessions, parse_colab_usage, ColabRunner};
+use crate::colab_runner::{
+    emit_log, normalize_colab_path, parse_colab_sessions, parse_colab_usage, ColabRunner,
+};
 use crate::config::{resolve_app_config_dir, ConfigStore};
 use crate::models::{
     AppSettings, BridgeEvent, ColabUsageInfo, EnvironmentInfo, HotSwapRequest, ModelPreset,
@@ -112,7 +114,7 @@ pub async fn get_settings() -> Result<SettingsView, String> {
 pub async fn save_settings(payload: SaveSettingsRequest) -> Result<SettingsView, String> {
     let cfg_dir = resolve_app_config_dir();
     let settings = AppSettings {
-        colab_binary_path: payload.colab_binary_path.trim().to_string(),
+        colab_binary_path: normalize_colab_path(&payload.colab_binary_path),
         wsl_distro: payload.wsl_distro.trim().to_string(),
         default_session_name: {
             let trimmed = payload.default_session_name.trim();
