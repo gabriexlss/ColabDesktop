@@ -285,7 +285,7 @@ impl ColabRunner {
 
 #[cfg(target_os = "windows")]
 fn configure_windows_command(cmd: &mut Command) {
-    use std::os::windows::process::CommandExt;
+    // tokio::process::Command::creation_flags delegates to std::os::windows::process::CommandExt
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.env("WSL_UTF8", "1");
