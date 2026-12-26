@@ -96,9 +96,14 @@ export function HeaderBar({
           <Cpu className="h-5 w-5" aria-hidden="true" />
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="font-headline text-xl font-bold tracking-tight text-[#E4E9EE]">
-            ColabDesktop
-          </h1>
+          <div className="flex items-baseline gap-2">
+            <h1 className="font-headline text-xl font-bold tracking-tight text-[#E4E9EE]">
+              ColabDesktop
+            </h1>
+            <span className="font-mono text-[11px] text-[#64748B]">
+              v{__APP_VERSION__}
+            </span>
+          </div>
           <Badge variant={phaseInfo.variant} role="status" title={phaseDetail}>
             <span
               className={cn("h-2 w-2 rounded-full", phaseInfo.dotClass)}

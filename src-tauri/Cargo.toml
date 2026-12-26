@@ -1,6 +1,6 @@
 [package]
 name = "colab-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "Desktop manager for Google Colab GPU runtimes with Tailscale, llama-server, and vLLM"
 authors = ["gabriexlss"]
 edition = "2021"

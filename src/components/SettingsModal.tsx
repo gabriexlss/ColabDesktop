@@ -287,8 +287,14 @@ export function SettingsModal({
               />
             </div>
 
-            <div className="rounded-md border border-[#2E373E] bg-[#080B0E] px-3 py-2 text-[11px] text-[#B8C4CD]">
-              Armazenamento de segredos: <strong className="text-[#E4E9EE]">{backendLabel}</strong>
+            <div className="flex items-center justify-between gap-2 rounded-md border border-[#2E373E] bg-[#080B0E] px-3 py-2 text-[11px] text-[#B8C4CD]">
+              <span>
+                Armazenamento de segredos:{" "}
+                <strong className="text-[#E4E9EE]">{backendLabel}</strong>
+              </span>
+              <span className="font-mono text-[#64748B]">
+                v{__APP_VERSION__}
+              </span>
             </div>
 
             {error && (

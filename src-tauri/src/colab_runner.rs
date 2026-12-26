@@ -325,7 +325,7 @@ async fn probe_wsl_colab(
 ) -> Option<(String, Option<String>)> {
     let resolve = build_wsl_colab_resolve_snippet(colab_path);
     let script = format!(
-        "{resolve}\nprintf 'BIN:%s\\n' \"$COLAB_BIN\"\nver=\"$(\"$COLAB_BIN\" version 2>&1 || true)\"\nprintf 'VER:%s\\n' \"$ver\""
+        "{resolve}; printf 'BIN:%s\\n' \"$COLAB_BIN\"; ver=\"$(\"$COLAB_BIN\" version 2>&1 || true)\"; printf 'VER:%s\\n' \"$ver\""
     );
     let wsl_args = build_wsl_command_args(wsl_distro, &script);
     let mut cmd = Command::new("wsl.exe");
@@ -660,8 +660,7 @@ pub fn shell_escape(arg: &str) -> String {
 
 #[allow(dead_code)]
 pub fn build_wsl_colab_resolve_snippet(colab_path: Option<&str>) -> String {
-    let path_setup = r#"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.pyenv/shims:$HOME/miniconda3/bin:$HOME/anaconda3/bin:/usr/local/bin:$PATH"
-[ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env" >/dev/null 2>&1 || true"#;
+    let path_setup = r#"export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.pyenv/shims:$HOME/miniconda3/bin:$HOME/anaconda3/bin:/usr/local/bin:$PATH"; [ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env" >/dev/null 2>&1 || true; if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then export XDG_RUNTIME_DIR="/run/user/$(id -u)"; fi; if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "/run/user/$(id -u)/bus" ]; then export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"; fi"#;
 
     let normalized = colab_path
         .map(normalize_colab_path)
@@ -677,11 +676,11 @@ pub fn build_wsl_colab_resolve_snippet(colab_path: Option<&str>) -> String {
                 format!("COLAB_BIN={}", shell_escape(&custom))
             };
             format!(
-                "{path_setup}\n{assign}\n[ -x \"$COLAB_BIN\" ] || {{ echo \"Binário colab não encontrado em: $COLAB_BIN (deixe o caminho em branco nas Configurações para detecção automática)\" >&2; exit 127; }}"
+                "{path_setup}; {assign}; [ -x \"$COLAB_BIN\" ] || {{ echo \"Binario colab nao encontrado em: $COLAB_BIN - deixe o caminho em branco nas Configuracoes para deteccao automatica\" >&2; exit 127; }}"
             )
         }
         None => format!(
-            "{path_setup}\nCOLAB_BIN=\"$(command -v colab 2>/dev/null || true)\"\nif [ -z \"$COLAB_BIN\" ]; then\n  for cand in \"$HOME/.local/bin/colab\" \"$HOME/.local/share/uv/tools/google-colab-cli/bin/colab\" \"/usr/local/bin/colab\"; do\n    if [ -x \"$cand\" ]; then COLAB_BIN=\"$cand\"; break; fi\n  done\nfi\nif [ -z \"$COLAB_BIN\" ]; then\n  echo \"colab não encontrado no PATH do WSL ($HOME/.local/bin)\" >&2\n  exit 127\nfi"
+            "{path_setup}; COLAB_BIN=\"$(command -v colab 2>/dev/null || true)\"; if [ -z \"$COLAB_BIN\" ]; then for cand in \"$HOME/.local/bin/colab\" \"$HOME/.local/share/uv/tools/google-colab-cli/bin/colab\" \"/usr/local/bin/colab\"; do if [ -x \"$cand\" ]; then COLAB_BIN=\"$cand\"; break; fi; done; fi; if [ -z \"$COLAB_BIN\" ]; then echo \"colab nao encontrado no PATH do WSL: $HOME/.local/bin\" >&2; exit 127; fi"
         ),
     }
 }
@@ -694,7 +693,7 @@ pub fn build_wsl_colab_line(colab_path: Option<&str>, args: &[String]) -> String
         .map(|a| shell_escape(a))
         .collect::<Vec<_>>()
         .join(" ");
-    format!("{resolve}\nexec \"$COLAB_BIN\" {joined_args}")
+    format!("{resolve}; exec \"$COLAB_BIN\" {joined_args}")
 }
 
 #[allow(dead_code)]
@@ -705,7 +704,7 @@ pub fn build_wsl_exec_script_wrapper(
 ) -> String {
     let resolve = build_wsl_colab_resolve_snippet(colab_path);
     format!(
-        "{resolve}\numask 077\nTMPF={}\ntrap 'rm -f \"$TMPF\"' EXIT\ncat > \"$TMPF\" && \"$COLAB_BIN\" exec -s {} -f \"$TMPF\"",
+        "{resolve}; umask 077; TMPF={}; trap 'rm -f \"$TMPF\"' EXIT; cat > \"$TMPF\" && \"$COLAB_BIN\" exec -s {} -f \"$TMPF\"",
         shell_escape(tmp_remote),
         shell_escape(session_name),
     )
@@ -718,7 +717,9 @@ pub fn build_wsl_command_args(wsl_distro: Option<&str>, bash_script: &str) -> Ve
         args.push("-d".to_string());
         args.push(distro.to_string());
     }
-    args.push("--".to_string());
+    // Use `--exec` instead of `--` so wsl.exe bypasses the distro's outer login shell,
+    // avoiding premature $VAR expansion, stripped quotes, and non-bash default shell quirks.
+    args.push("--exec".to_string());
     args.push("bash".to_string());
     args.push("-lc".to_string());
     args.push(bash_script.to_string());
@@ -892,10 +893,13 @@ mod tests {
         let with_distro = build_wsl_command_args(Some("Ubuntu-24.04"), "colab usage");
         assert_eq!(
             with_distro,
-            vec!["-d", "Ubuntu-24.04", "--", "bash", "-lc", "colab usage"]
+            vec!["-d", "Ubuntu-24.04", "--exec", "bash", "-lc", "colab usage"]
         );
         let default_distro = build_wsl_command_args(None, "colab sessions");
-        assert_eq!(default_distro, vec!["--", "bash", "-lc", "colab sessions"]);
+        assert_eq!(
+            default_distro,
+            vec!["--exec", "bash", "-lc", "colab sessions"]
+        );
     }
 
     #[test]
@@ -985,5 +989,58 @@ mod tests {
         let bad_tilde_home = build_wsl_colab_line(Some("~/home/user/.local/bin/colab"), &args);
         assert!(bad_tilde_home.contains("COLAB_BIN='/home/user/.local/bin/colab'"));
         assert!(!bad_tilde_home.contains("$HOME\"/'home/"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generated_wsl_bash_scripts_pass_real_bash_syntax_and_execution() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let args = vec!["usage".to_string()];
+        let auto_line = build_wsl_colab_line(None, &args);
+        let custom_line = build_wsl_colab_line(Some("/home/user/.local/bin/colab"), &args);
+        let exec_auto = build_wsl_exec_script_wrapper(None, "/tmp/script.py", "colab-llm");
+        let exec_custom =
+            build_wsl_exec_script_wrapper(Some("~/.local/bin/colab"), "/tmp/script.py", "s1");
+
+        for script in [&auto_line, &custom_line, &exec_auto, &exec_custom] {
+            assert!(
+                !script.contains('\n'),
+                "WSL script must be single-line: {script}"
+            );
+            let check = std::process::Command::new("bash")
+                .args(["-n", "-c", script])
+                .output()
+                .expect("run bash -n");
+            assert!(
+                check.status.success(),
+                "bash -n failed for `{script}`: {}",
+                String::from_utf8_lossy(&check.stderr)
+            );
+        }
+
+        let dir = std::env::temp_dir().join(format!("colab_bash_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_colab = dir.join("colab");
+        std::fs::write(
+            &fake_colab,
+            "#!/usr/bin/env bash\nif [ \"$1\" = \"usage\" ]; then echo \"Current balance: 123.45 compute units\"; fi\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_colab, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let run_script = build_wsl_colab_line(Some(&fake_colab.to_string_lossy()), &args);
+        let out = std::process::Command::new("bash")
+            .args(["-lc", &run_script])
+            .output()
+            .expect("run bash -lc");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            out.status.success(),
+            "bash -lc failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("Current balance: 123.45"));
     }
 }
