@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Criar draft release no GitHub (use apenas em tags)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Bundle (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x64 (.deb / .AppImage / .rpm)
+            os: ubuntu-22.04
+          - label: Windows x64 (.msi / NSIS .exe)
+            os: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils \
+            libdbus-1-dev
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and publish draft GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "ColabDesktop v__VERSION__"
+          releaseBody: "Instaladores Windows (.msi / NSIS .exe) e Linux (.AppImage / .deb / .rpm) gerados automaticamente."
+          releaseDraft: true
+          prerelease: false
+
+      - name: Build installers and upload workflow artifacts (manual dispatch)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && inputs.create_release != true }}
+        run: pnpm tauri build
+
+      - name: Upload bundle artifacts
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && inputs.create_release != true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ColabDesktop-${{ runner.os }}-x64
+          path: |
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: warn

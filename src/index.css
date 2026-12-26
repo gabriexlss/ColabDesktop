@@ -1,0 +1,136 @@
+@import "tailwindcss";
+
+@theme {
+  --color-status-offline: #64748b;
+  --color-status-loading: #f59e0b;
+  --color-status-online: #22c55e;
+  --color-status-danger: #ef4444;
+
+  --color-dark-primary: #8ed5ff;
+  --color-dark-on-primary: #00354a;
+  --color-dark-primary-container: #38bdf8;
+  --color-dark-secondary: #a4cce6;
+  --color-dark-tertiary: #ffc176;
+  --color-dark-background: #0b0e12;
+  --color-dark-surface: #0f1418;
+  --color-dark-surface-lowest: #080b0e;
+  --color-dark-surface-low: #14191e;
+  --color-dark-surface-container: #1b2026;
+  --color-dark-surface-high: #252b32;
+  --color-dark-surface-highest: #30363e;
+  --color-dark-on-surface: #e4e9ee;
+  --color-dark-on-surface-variant: #b8c4cd;
+  --color-dark-outline: #87929a;
+  --color-dark-outline-variant: #2e373e;
+
+  --font-display: "Mulish", ui-sans-serif, system-ui, sans-serif;
+  --font-headline: "Mulish", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Source Code Pro", ui-monospace, SFMono-Regular, monospace;
+
+  /* shadcn/ui semantic color mappings */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+}
+
+:root {
+  color-scheme: dark;
+  --background: #0b0e12;
+  --foreground: #e4e9ee;
+  --card: #1b2026;
+  --card-foreground: #e4e9ee;
+  --popover: #1b2026;
+  --popover-foreground: #e4e9ee;
+  --primary: #8ed5ff;
+  --primary-foreground: #00354a;
+  --secondary: #252b32;
+  --secondary-foreground: #e4e9ee;
+  --muted: #14191e;
+  --muted-foreground: #b8c4cd;
+  --accent: #252b32;
+  --accent-foreground: #8ed5ff;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --border: #2e373e;
+  --input: #080b0e;
+  --ring: #8ed5ff;
+
+  --scrollbar-thumb: #4b5763;
+  --scrollbar-track: #0b0e12;
+  accent-color: #8ed5ff;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+}
+
+.terminal-scroll {
+  --scrollbar-thumb: #4b5763;
+  --scrollbar-track: #080b0e;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .terminal-scroll {
+    scrollbar-width: auto;
+  }
+  .terminal-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .terminal-scroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+  .terminal-scroll::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+.glass-panel {
+  background-color: rgba(27, 32, 38, 0.78);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid #2e373e;
+}
+
+.modal-contain {
+  overscroll-behavior: contain;
+}
