@@ -1,4 +1,15 @@
-import { Play, Power, Timer } from "lucide-react";
+import { useState } from "react";
+import {
+  ChevronDown,
+  Globe,
+  Link2,
+  Play,
+  PlugZap,
+  Power,
+  RefreshCw,
+  Timer,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -7,6 +18,11 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -17,19 +33,39 @@ import {
 } from "@/types/bridge";
 import { cn } from "@/lib/utils";
 
+export interface ExistingSessionTarget {
+  endpoint?: string;
+  name?: string;
+  gpu?: string | null;
+  shape?: string | null;
+  variant?: string | null;
+}
+
 interface VmControlCardProps {
   selectedGpu: GpuType;
   onSelectGpu: (gpu: GpuType) => void;
   sessionName: string;
   onSessionNameChange: (name: string) => void;
   sessions: ColabSessionItem[];
+  sessionsLoading: boolean;
+  adoptingEndpoint: string | null;
   uptimeSeconds: number;
   gpuDetected: string | null;
   vramUsedGb: number | null;
   vramTotalGb: number | null;
   phase: SessionPhase;
   isBusy: boolean;
-  onStartVm: (reuseExisting: boolean) => void;
+  onRefreshSessions: () => void;
+  onAdoptSession: (
+    endpoint: string,
+    gpu?: string | null,
+    shape?: string | null,
+    variant?: string | null,
+  ) => void;
+  onStartVm: (
+    reuseExisting: boolean,
+    existingSession?: ExistingSessionTarget,
+  ) => void;
   onOpenStopDialog: () => void;
 }
 
@@ -46,19 +82,28 @@ export function VmControlCard({
   sessionName,
   onSessionNameChange,
   sessions,
+  sessionsLoading,
+  adoptingEndpoint,
   uptimeSeconds,
   gpuDetected,
   vramUsedGb,
   vramTotalGb,
   phase,
   isBusy,
+  onRefreshSessions,
+  onAdoptSession,
   onStartVm,
   onOpenStopDialog,
 }: VmControlCardProps) {
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualEndpoint, setManualEndpoint] = useState("");
   const selectedGpuMeta = GPU_OPTIONS.find((g) => g.id === selectedGpu);
-  const sessionAlreadyExists = sessions.some(
-    (s) => s.name === sessionName.trim(),
-  );
+
+  const handleManualConnect = () => {
+    const ep = manualEndpoint.trim();
+    if (!ep) return;
+    onStartVm(true, { endpoint: ep });
+  };
 
   return (
     <Card>
@@ -68,7 +113,7 @@ export function VmControlCard({
           <CardDescription>
             {gpuDetected
               ? `Ativa: ${gpuDetected}`
-              : "Selecione a GPU dedicada e controle o tempo de execução"}
+              : "Crie uma nova GPU ou conecte-se a uma sessão já aberta no site"}
           </CardDescription>
         </div>
 
@@ -100,50 +145,212 @@ export function VmControlCard({
       </CardHeader>
 
       <CardContent className="flex flex-col gap-4">
-        {/* Session name + active sessions quick pills */}
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div className="flex-1 min-w-[200px] space-y-1.5">
-              <Label htmlFor="session-name-input">Nome da sessão</Label>
-              <Input
-                id="session-name-input"
-                value={sessionName}
-                onChange={(e) => onSessionNameChange(e.target.value)}
-                placeholder="colab-llm"
-                className="font-mono text-xs"
+        {/* Session name */}
+        <div className="space-y-1.5">
+          <Label htmlFor="session-name-input">
+            Nome da sessão local (usado ao criar ou vincular VM do site)
+          </Label>
+          <Input
+            id="session-name-input"
+            value={sessionName}
+            onChange={(e) => onSessionNameChange(e.target.value)}
+            placeholder="colab-llm"
+            className="font-mono text-xs"
+          />
+        </div>
+
+        {/* Existing Colab sessions (Web / CLI) */}
+        <div className="rounded-lg border border-[#2E373E] bg-[#14191E]/75 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <PlugZap
+                className="h-4 w-4 text-[#8ED5FF]"
+                aria-hidden="true"
               />
+              <span className="text-xs font-semibold text-[#E4E9EE]">
+                Sessões existentes no Colab (Site / CLI)
+              </span>
+              <Badge
+                variant={sessions.length > 0 ? "default" : "offline"}
+                className="px-2 py-0 text-[10px] font-mono tabular-nums"
+              >
+                {sessions.length}
+              </Badge>
             </div>
 
-            {sessions.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium text-[#87929A]">
-                  Ativas:
-                </span>
-                {sessions.map((s) => (
-                  <button
-                    key={s.name}
-                    type="button"
-                    onClick={() => onSessionNameChange(s.name)}
-                    className={cn(
-                      "rounded-full border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer",
-                      sessionName.trim() === s.name
-                        ? "border-[#22C55E]/50 bg-[#22C55E]/15 text-[#4ADE80]"
-                        : "border-[#2E373E] bg-[#14191E] text-[#B8C4CD] hover:border-[#8ED5FF]/50",
-                    )}
-                  >
-                    {s.name}
-                    {s.gpu ? ` (${s.gpu})` : ""}
-                  </button>
-                ))}
-              </div>
-            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-[11px]"
+              disabled={sessionsLoading}
+              onClick={onRefreshSessions}
+            >
+              <RefreshCw
+                className={cn("h-3 w-3", sessionsLoading && "animate-spin")}
+                aria-hidden="true"
+              />
+              Atualizar sessões
+            </Button>
           </div>
+
+          {sessions.length === 0 ? (
+            <p className="mt-2.5 text-xs leading-relaxed text-[#87929A]">
+              Nenhuma sessão ativa encontrada. Você pode abrir uma GPU em{" "}
+              <code className="rounded bg-[#080B0E] px-1 py-0.5 font-mono text-[11px] text-[#B8C4CD]">
+                colab.research.google.com
+              </code>{" "}
+              e clicar em <strong className="text-[#E4E9EE]">Atualizar sessões</strong>,
+              ou criar uma nova VM abaixo.
+            </p>
+          ) : (
+            <div className="mt-3 flex flex-col gap-2">
+              {sessions.map((s) => {
+                const isAdopting = adoptingEndpoint === s.endpoint;
+                return (
+                  <div
+                    key={`${s.name}-${s.endpoint}`}
+                    className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-[#2E373E] bg-[#080B0E] px-3 py-2.5"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {s.isExternal ? (
+                          <Badge
+                            variant="loading"
+                            className="px-2 py-0 text-[10px]"
+                          >
+                            <Globe className="h-2.5 w-2.5" aria-hidden="true" />
+                            Web / Site
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="online"
+                            className="px-2 py-0 text-[10px]"
+                          >
+                            CLI: {s.name}
+                          </Badge>
+                        )}
+                        {s.gpu && (
+                          <Badge
+                            variant="outline"
+                            className="px-2 py-0 font-mono text-[10px]"
+                          >
+                            {s.gpu}
+                          </Badge>
+                        )}
+                        {s.shape && (
+                          <span className="font-mono text-[10px] text-[#87929A]">
+                            {s.shape}
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className="truncate font-mono text-[11px] text-[#B8C4CD]"
+                        title={s.rawLine}
+                      >
+                        {s.endpoint}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {s.isExternal && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-[11px]"
+                          disabled={isBusy || isAdopting}
+                          onClick={() =>
+                            onAdoptSession(s.endpoint, s.gpu, s.shape, s.variant)
+                          }
+                        >
+                          <Link2 className="h-3 w-3" aria-hidden="true" />
+                          {isAdopting ? "Vinculando..." : "Vincular"}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="accent"
+                        size="sm"
+                        className="h-7 px-2.5 text-[11px]"
+                        disabled={isBusy || isAdopting}
+                        onClick={() =>
+                          onStartVm(true, {
+                            endpoint: s.isExternal ? s.endpoint : undefined,
+                            name: s.isExternal ? undefined : s.name,
+                            gpu: s.gpu,
+                            shape: s.shape,
+                            variant: s.variant,
+                          })
+                        }
+                      >
+                        <Play className="h-3 w-3" aria-hidden="true" />
+                        Conectar e Subir API
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Optional manual endpoint connect */}
+          <Collapsible
+            open={manualOpen}
+            onOpenChange={setManualOpen}
+            className="mt-2.5 border-t border-[#2E373E]/70 pt-2"
+          >
+            <CollapsibleTrigger asChild>
+              <button
+                type="button"
+                className="flex items-center gap-1.5 text-[11px] font-medium text-[#87929A] transition-colors hover:text-[#8ED5FF] cursor-pointer"
+              >
+                <ChevronDown
+                  className={cn(
+                    "h-3.5 w-3.5 transition-transform",
+                    manualOpen && "rotate-180",
+                  )}
+                  aria-hidden="true"
+                />
+                Conectar por Endpoint ID manual
+              </button>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="mt-2 flex flex-wrap items-center gap-2">
+              <Input
+                value={manualEndpoint}
+                onChange={(e) => setManualEndpoint(e.target.value)}
+                placeholder="Ex.: m-s-abc123... (de colab sessions)"
+                className="h-8 flex-1 min-w-[200px] font-mono text-xs"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs"
+                disabled={isBusy || !manualEndpoint.trim() || adoptingEndpoint !== null}
+                onClick={() => onAdoptSession(manualEndpoint.trim())}
+              >
+                <Link2 className="h-3 w-3" aria-hidden="true" />
+                Vincular
+              </Button>
+              <Button
+                type="button"
+                variant="accent"
+                size="sm"
+                className="h-8 text-xs"
+                disabled={isBusy || !manualEndpoint.trim()}
+                onClick={handleManualConnect}
+              >
+                Conectar
+              </Button>
+            </CollapsibleContent>
+          </Collapsible>
         </div>
 
         {/* GPU selector cards */}
         <div className="space-y-2">
           <span className="text-xs font-semibold text-[#B8C4CD]">
-            Acelerador GPU
+            Acelerador GPU (para criar nova VM)
           </span>
           <div
             role="radiogroup"
@@ -195,16 +402,6 @@ export function VmControlCard({
             <Play className="h-4 w-4" aria-hidden="true" />
             {isBusy ? "Processando..." : "Iniciar GPU e Subir API"}
           </Button>
-
-          {sessionAlreadyExists && !isBusy && (
-            <Button
-              variant="accent"
-              size="lg"
-              onClick={() => onStartVm(true)}
-            >
-              Usar VM Ativa
-            </Button>
-          )}
 
           <Button
             variant="destructive"

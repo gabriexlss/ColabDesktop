@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_PRESETS } from "@/lib/default-presets";
 import {
+  adoptColabSession,
   fetchColabSessions,
   fetchColabUsage,
   getEnvironmentInfo,
@@ -88,7 +89,9 @@ export function useColabBridge() {
     },
   ]);
 
+  const [adoptingEndpoint, setAdoptingEndpoint] = useState<string | null>(null);
   const busyRef = useRef(false);
+  const sawErrorEventRef = useRef(false);
 
   const appendLog = useCallback(
     (source: string, level: string, message: string, timestamp?: string) => {
@@ -155,6 +158,7 @@ export function useColabBridge() {
           setPhaseDetail("Sessão encerrada");
           break;
         case "error":
+          sawErrorEventRef.current = true;
           setPhase("error");
           setPhaseDetail(evt.data.message);
           appendLog("colab", "error", evt.data.message);
@@ -294,16 +298,73 @@ export function useColabBridge() {
     [appendLog, refreshUsageAndSessions],
   );
 
+  const adoptSession = useCallback(
+    async (
+      endpoint: string,
+      gpu?: string | null,
+      shape?: string | null,
+      variant?: string | null,
+    ) => {
+      const targetName = sessionName.trim() || "colab-llm";
+      setAdoptingEndpoint(endpoint);
+      try {
+        const snap = await adoptColabSession({
+          endpoint: endpoint.trim(),
+          sessionName: targetName,
+          gpu: gpu ?? null,
+          shape: shape ?? null,
+          variant: variant ?? null,
+        });
+        setSessions(snap.sessions);
+        setSessionName(targetName);
+        appendLog(
+          "colab",
+          "success",
+          `Sessão '${endpoint.trim()}' vinculada como '${targetName}'.`,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        appendLog("colab", "error", msg);
+      } finally {
+        setAdoptingEndpoint(null);
+      }
+    },
+    [sessionName, appendLog],
+  );
+
   const startSession = useCallback(
-    async (reuseExistingVm = false) => {
+    async (
+      reuseExistingVm = false,
+      existingSession?: {
+        endpoint?: string;
+        name?: string;
+        gpu?: string | null;
+        shape?: string | null;
+        variant?: string | null;
+      },
+    ) => {
       if (busyRef.current) return;
       busyRef.current = true;
+      sawErrorEventRef.current = false;
       setApiTestResult(null);
+
+      const resolvedName =
+        existingSession?.name && existingSession.name !== "?"
+          ? existingSession.name
+          : sessionName.trim() || "colab-llm";
+      if (existingSession) {
+        setSessionName(resolvedName);
+      }
+
       try {
         await startVmAndServe(
           {
-            sessionName: sessionName.trim() || "colab-llm",
+            sessionName: resolvedName,
             reuseExistingVm,
+            existingEndpoint: existingSession?.endpoint ?? null,
+            existingGpu: existingSession?.gpu ?? null,
+            existingShape: existingSession?.shape ?? null,
+            existingVariant: existingSession?.variant ?? null,
             gpu: selectedGpu,
             engine: selectedEngine,
             modelId,
@@ -319,7 +380,9 @@ export function useColabBridge() {
         const msg = err instanceof Error ? err.message : String(err);
         setPhase("error");
         setPhaseDetail(msg);
-        appendLog("colab", "error", msg);
+        if (!sawErrorEventRef.current) {
+          appendLog("colab", "error", msg);
+        }
       } finally {
         busyRef.current = false;
       }
@@ -342,6 +405,7 @@ export function useColabBridge() {
   const swapModelOnSameVm = useCallback(async () => {
     if (busyRef.current) return;
     busyRef.current = true;
+    sawErrorEventRef.current = false;
     setApiTestResult(null);
     try {
       await hotSwapModel(
@@ -360,7 +424,9 @@ export function useColabBridge() {
       const msg = err instanceof Error ? err.message : String(err);
       setPhase("error");
       setPhaseDetail(msg);
-      appendLog("server", "error", msg);
+      if (!sawErrorEventRef.current) {
+        appendLog("server", "error", msg);
+      }
     } finally {
       busyRef.current = false;
     }
@@ -497,11 +563,13 @@ export function useColabBridge() {
     logs,
     isBusy,
     hasActiveVm,
+    adoptingEndpoint,
     applyPreset,
     upsertPreset,
     deletePreset,
     updateSettings,
     refreshUsageAndSessions,
+    adoptSession,
     startSession,
     swapModelOnSameVm,
     stopSession,

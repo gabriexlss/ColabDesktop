@@ -145,10 +145,26 @@ pub struct ColabUsageInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ColabSessionItem {
     pub name: String,
+    pub endpoint: String,
+    pub is_external: bool,
     pub gpu: Option<String>,
     pub shape: Option<String>,
+    pub variant: Option<String>,
     pub status: Option<String>,
     pub raw_line: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptSessionRequest {
+    pub endpoint: String,
+    pub session_name: String,
+    #[serde(default)]
+    pub gpu: Option<String>,
+    #[serde(default)]
+    pub shape: Option<String>,
+    #[serde(default)]
+    pub variant: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,6 +238,14 @@ pub struct ModelPreset {
 pub struct StartSessionRequest {
     pub session_name: String,
     pub reuse_existing_vm: bool,
+    #[serde(default)]
+    pub existing_endpoint: Option<String>,
+    #[serde(default)]
+    pub existing_gpu: Option<String>,
+    #[serde(default)]
+    pub existing_shape: Option<String>,
+    #[serde(default)]
+    pub existing_variant: Option<String>,
     pub gpu: GpuType,
     pub engine: EngineType,
     pub model_id: String,

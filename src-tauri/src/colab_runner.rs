@@ -1,12 +1,16 @@
+use std::collections::HashMap;
 #[cfg(not(target_os = "windows"))]
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use chrono::Local;
 use regex::Regex;
 use serde::Deserialize;
+use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -289,6 +293,73 @@ impl ColabRunner {
 
             stream_child_process(cmd, None, channel, cancel, secrets_to_redact).await
         }
+    }
+
+    pub async fn adopt_session(
+        &self,
+        endpoint: &str,
+        session_name: &str,
+        gpu: Option<&str>,
+        shape: Option<&str>,
+        variant: Option<&str>,
+    ) -> Result<String, String> {
+        let ep = endpoint.trim();
+        let name = session_name.trim();
+        if ep.is_empty() || ep.contains(char::is_whitespace) {
+            return Err("Endpoint ID inválido.".to_string());
+        }
+        if name.is_empty() || name == "?" || name.contains(char::is_whitespace) {
+            return Err(
+                "Informe um nome de sessão válido (sem espaços e diferente de '?').".to_string(),
+            );
+        }
+
+        let entry = build_adopted_session_entry(name, ep, gpu, shape, variant);
+
+        #[cfg(target_os = "windows")]
+        {
+            let py_cmd = build_wsl_adopt_sessions_script(name, &entry);
+            let wsl_args = build_wsl_command_args(self.wsl_distro.as_deref(), &py_cmd);
+            let mut cmd = Command::new("wsl.exe");
+            configure_windows_command(&mut cmd);
+            cmd.args(&wsl_args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            let out = cmd
+                .output()
+                .await
+                .map_err(|e| format!("Falha ao atualizar sessions.json no WSL: {e}"))?;
+            if !out.status.success() {
+                let err = decode_wsl_output(&out.stderr);
+                return Err(format!(
+                    "Falha ao registrar sessão '{name}' em ~/.config/colab-cli/sessions.json: {}",
+                    err.trim()
+                ));
+            }
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            write_native_adopted_session(name, &entry)?;
+        }
+
+        let status_out = self
+            .run_capture(&["status".to_string(), "-s".to_string(), name.to_string()])
+            .await?;
+
+        if status_out.exit_code != 0 {
+            let detail = if !status_out.stderr.trim().is_empty() {
+                status_out.stderr.trim()
+            } else {
+                status_out.stdout.trim()
+            };
+            return Err(format!(
+                "A sessão '{ep}' não pôde ser validada no backend do Google Colab: {detail}"
+            ));
+        }
+
+        Ok(status_out.stdout.trim().to_string())
     }
 }
 
@@ -821,22 +892,204 @@ pub fn parse_colab_usage(output: &str) -> ColabUsageInfo {
     }
 }
 
+pub fn build_adopted_session_entry(
+    session_name: &str,
+    endpoint: &str,
+    gpu: Option<&str>,
+    shape: Option<&str>,
+    variant: Option<&str>,
+) -> Value {
+    let accel = match gpu.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(g) if g.eq_ignore_ascii_case("CPU") || g.eq_ignore_ascii_case("NONE") => {
+            "NONE".to_string()
+        }
+        Some(g) => g.to_ascii_uppercase(),
+        None => "NONE".to_string(),
+    };
+
+    let machine_shape = match shape.map(|s| s.trim().to_ascii_uppercase()) {
+        Some(ref s) if s.contains("HIGH") || s == "HM" => "HIGH_RAM".to_string(),
+        _ => "STANDARD".to_string(),
+    };
+
+    let var = match variant.map(|s| s.trim().to_ascii_uppercase()).as_deref() {
+        Some("GPU") => "GPU".to_string(),
+        Some("TPU") => "TPU".to_string(),
+        Some("DEFAULT") => "DEFAULT".to_string(),
+        _ if accel != "NONE" => "GPU".to_string(),
+        _ => "DEFAULT".to_string(),
+    };
+
+    json!({
+        "name": session_name.trim(),
+        "token": "",
+        "url": "",
+        "endpoint": endpoint.trim(),
+        "token_expires_at": Value::Null,
+        "variant": var,
+        "accelerator": accel,
+        "machine_shape": machine_shape,
+    })
+}
+
+#[allow(dead_code)]
+pub fn build_wsl_adopt_sessions_script(session_name: &str, entry: &Value) -> String {
+    let payload = json!({
+        "name": session_name.trim(),
+        "entry": entry,
+    });
+    let b64 = BASE64.encode(payload.to_string().as_bytes());
+    let py_code = format!(
+        "import base64,json,os,pathlib; p=json.loads(base64.b64decode('{b64}').decode()); d=pathlib.Path.home()/'.config'/'colab-cli'; d.mkdir(parents=True,exist_ok=True); f=d/'sessions.json'; data=json.loads(f.read_text()) if f.exists() and f.read_text().strip() else {{}}; ep=p['entry']['endpoint']; data={{k:v for k,v in data.items() if k==p['name'] or v.get('endpoint')!=ep}}; data[p['name']]=p['entry']; tmp=d/'sessions.json.tmp'; tmp.write_text(json.dumps(data,indent=2)); os.chmod(tmp,0o600); os.replace(tmp,f)"
+    );
+    format!(
+        "export PATH=\"$HOME/.local/bin:/usr/local/bin:$PATH\"; python3 -c {}",
+        shell_escape(&py_code)
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+fn write_native_adopted_session(session_name: &str, entry: &Value) -> Result<(), String> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| "Diretório HOME não encontrado para salvar sessions.json.".to_string())?;
+    let dir = home.join(".config").join("colab-cli");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Falha ao criar {}: {e}", dir.display()))?;
+    let path = dir.join("sessions.json");
+    let mut map: serde_json::Map<String, Value> = if path.exists() {
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+
+    let ep = entry.get("endpoint").and_then(Value::as_str).unwrap_or("");
+    map.retain(|k, v| {
+        k == session_name || v.get("endpoint").and_then(Value::as_str).unwrap_or("") != ep
+    });
+    map.insert(session_name.to_string(), entry.clone());
+
+    let serialized = serde_json::to_string_pretty(&map)
+        .map_err(|e| format!("Falha ao serializar sessions.json: {e}"))?;
+    let tmp = dir.join("sessions.json.tmp");
+    write_private_script(&tmp, serialized.as_bytes())?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))?;
+    Ok(())
+}
+
 pub fn parse_colab_sessions(sessions_out: &str, status_out: &str) -> SessionsSnapshot {
     let mut sessions = Vec::new();
-    let gpu_re = Regex::new(r"(?i)\b(A100|G4|H100|L4|T4)\b").expect("regex");
+    let gpu_re = Regex::new(r"(?i)\b(A100|G4|H100|L4|T4|V5E1|V6E1|CPU)\b").expect("regex");
     let shape_re = Regex::new(r"(?i)\b(high[-_ ]?mem|high[-_ ]?ram|hm|standard)\b").expect("regex");
+    let official_re = Regex::new(r"^\[([^\]]+)\]\s+(\S+)(?:\s*\|\s*(.*))?$").expect("regex");
+
+    // Extract status lookup from `colab status` output (keyed by both name and endpoint).
+    let mut status_by_key: HashMap<String, String> = HashMap::new();
+    for raw in status_out.lines() {
+        let line = raw.trim();
+        if let Some(caps) = official_re.captures(line) {
+            let s_name = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            let s_ep = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+            let rest = caps.get(3).map(|m| m.as_str()).unwrap_or("");
+            for part in rest.split('|') {
+                let p = part.trim();
+                if let Some(st) = p.strip_prefix("Status:") {
+                    let st = st.trim().to_string();
+                    if !st.is_empty() {
+                        if !s_name.is_empty() {
+                            status_by_key.insert(s_name.to_string(), st.clone());
+                        }
+                        if !s_ep.is_empty() {
+                            status_by_key.insert(s_ep.to_string(), st);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     for raw in sessions_out.lines() {
         let line = raw.trim();
+        let lower = line.to_lowercase();
         if line.is_empty()
-            || line.to_lowercase().contains("no active sessions")
+            || lower.contains("no active sessions")
             || line.starts_with("---")
             || line.starts_with("===")
-            || line.to_lowercase().starts_with("session ")
-            || line.to_lowercase().starts_with("name ")
+            || lower.starts_with("session ")
+            || lower.starts_with("name ")
         {
             continue;
         }
+
+        // Official format: `[name] endpoint | Hardware: X | Shape: Y | Variant: Z[ | Status: W]`
+        if let Some(caps) = official_re.captures(line) {
+            let name = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            let endpoint = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+            let rest = caps.get(3).map(|m| m.as_str()).unwrap_or("");
+            if name.is_empty() || endpoint.is_empty() {
+                continue;
+            }
+            let is_external = name == "?";
+
+            let mut gpu: Option<String> = None;
+            let mut shape: Option<String> = None;
+            let mut variant: Option<String> = None;
+            let mut status: Option<String> = None;
+
+            for part in rest.split('|') {
+                let p = part.trim();
+                if let Some(v) = p.strip_prefix("Hardware:") {
+                    let val = v.trim();
+                    if !val.is_empty() {
+                        gpu = Some(val.to_ascii_uppercase());
+                    }
+                } else if let Some(v) = p.strip_prefix("Shape:") {
+                    let val = v.trim();
+                    if !val.is_empty() {
+                        shape = Some(val.to_string());
+                    }
+                } else if let Some(v) = p.strip_prefix("Variant:") {
+                    let val = v.trim();
+                    if !val.is_empty() {
+                        variant = Some(val.to_ascii_uppercase());
+                    }
+                } else if let Some(v) = p.strip_prefix("Status:") {
+                    let val = v.trim();
+                    if !val.is_empty() {
+                        status = Some(val.to_string());
+                    }
+                }
+            }
+
+            if status.is_none() {
+                status = status_by_key
+                    .get(endpoint)
+                    .or_else(|| status_by_key.get(name))
+                    .cloned()
+                    .or_else(|| {
+                        if is_external {
+                            Some("Web (não vinculada)".to_string())
+                        } else {
+                            Some("ACTIVE".to_string())
+                        }
+                    });
+            }
+
+            sessions.push(ColabSessionItem {
+                name: name.to_string(),
+                endpoint: endpoint.to_string(),
+                is_external,
+                gpu,
+                shape,
+                variant,
+                status,
+                raw_line: line.to_string(),
+            });
+            continue;
+        }
+
+        // Fallback for simple whitespace-separated tabular outputs.
         let tokens: Vec<&str> = line
             .split(|c: char| c.is_whitespace() || c == '|' || c == '\t')
             .filter(|t| !t.is_empty())
@@ -847,15 +1100,30 @@ pub fn parse_colab_sessions(sessions_out: &str, status_out: &str) -> SessionsSna
         let name = tokens[0]
             .trim_matches(|c: char| c == ':' || c == '[' || c == ']')
             .to_string();
-        if name.is_empty() || name.eq_ignore_ascii_case("id") || name == "?" {
+        if name.is_empty() || name.eq_ignore_ascii_case("id") {
             continue;
         }
+        let is_external = name == "?";
+        let endpoint = if is_external && tokens.len() >= 2 {
+            tokens[1].to_string()
+        } else {
+            name.clone()
+        };
 
         let gpu = gpu_re.find(line).map(|m| m.as_str().to_ascii_uppercase());
+        let variant = gpu.as_deref().map(|g| {
+            if g == "CPU" {
+                "DEFAULT".to_string()
+            } else {
+                "GPU".to_string()
+            }
+        });
         let shape = shape_re.find(line).map(|m| m.as_str().to_string());
-        let status = if line.to_lowercase().contains("busy") {
+        let status = if is_external {
+            Some("Web (não vinculada)".to_string())
+        } else if lower.contains("busy") {
             Some("BUSY".to_string())
-        } else if line.to_lowercase().contains("idle") {
+        } else if lower.contains("idle") {
             Some("IDLE".to_string())
         } else {
             Some("ACTIVE".to_string())
@@ -863,8 +1131,11 @@ pub fn parse_colab_sessions(sessions_out: &str, status_out: &str) -> SessionsSna
 
         sessions.push(ColabSessionItem {
             name,
+            endpoint,
+            is_external,
             gpu,
             shape,
+            variant,
             status,
             raw_line: line.to_string(),
         });
@@ -1042,5 +1313,96 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(String::from_utf8_lossy(&out.stdout).contains("Current balance: 123.45"));
+    }
+
+    #[test]
+    fn parses_official_colab_sessions_including_browser_external_sessions() {
+        let sessions_out = "\
+[?] m-s-abc123 | Hardware: G4 | Shape: STANDARD | Variant: GPU\n\
+[colab-llm] m-s-xyz789 | Hardware: A100 | Shape: HIGH_RAM | Variant: GPU\n";
+        let status_out =
+            "[colab-llm] m-s-xyz789 | Hardware: A100 | Shape: HIGH_RAM | Variant: GPU | Status: IDLE\n";
+        let snap = parse_colab_sessions(sessions_out, status_out);
+        assert_eq!(snap.sessions.len(), 2);
+
+        let web = &snap.sessions[0];
+        assert_eq!(web.name, "?");
+        assert_eq!(web.endpoint, "m-s-abc123");
+        assert!(web.is_external);
+        assert_eq!(web.gpu.as_deref(), Some("G4"));
+        assert_eq!(web.shape.as_deref(), Some("STANDARD"));
+        assert_eq!(web.variant.as_deref(), Some("GPU"));
+        assert_eq!(web.status.as_deref(), Some("Web (não vinculada)"));
+
+        let local = &snap.sessions[1];
+        assert_eq!(local.name, "colab-llm");
+        assert_eq!(local.endpoint, "m-s-xyz789");
+        assert!(!local.is_external);
+        assert_eq!(local.gpu.as_deref(), Some("A100"));
+        assert_eq!(local.shape.as_deref(), Some("HIGH_RAM"));
+        assert_eq!(local.status.as_deref(), Some("IDLE"));
+    }
+
+    #[test]
+    fn builds_valid_adopted_session_entry_for_gpu_and_cpu() {
+        let gpu_entry = build_adopted_session_entry(
+            "colab-llm",
+            "m-s-abc123",
+            Some("G4"),
+            Some("STANDARD"),
+            Some("GPU"),
+        );
+        assert_eq!(gpu_entry["name"], "colab-llm");
+        assert_eq!(gpu_entry["endpoint"], "m-s-abc123");
+        assert_eq!(gpu_entry["accelerator"], "G4");
+        assert_eq!(gpu_entry["machine_shape"], "STANDARD");
+        assert_eq!(gpu_entry["variant"], "GPU");
+        assert_eq!(gpu_entry["token"], "");
+        assert!(gpu_entry["token_expires_at"].is_null());
+
+        let cpu_entry = build_adopted_session_entry("cpu1", "m-s-cpu1", Some("CPU"), None, None);
+        assert_eq!(cpu_entry["accelerator"], "NONE");
+        assert_eq!(cpu_entry["variant"], "DEFAULT");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adopt_python_script_updates_sessions_json_cleanly() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("colab_adopt_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = build_adopted_session_entry(
+            "colab-web",
+            "m-s-ep1",
+            Some("A100"),
+            Some("high-mem"),
+            Some("GPU"),
+        );
+        let script = build_wsl_adopt_sessions_script("colab-web", &entry);
+        assert!(!script.contains('\n'));
+        let out = std::process::Command::new("bash")
+            .args(["-lc", &script])
+            .env("HOME", &dir)
+            .output()
+            .expect("run python3 adopt script");
+        assert!(
+            out.status.success(),
+            "adopt script failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let sessions_path = dir.join(".config/colab-cli/sessions.json");
+        let mode = std::fs::metadata(&sessions_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(&sessions_path).unwrap()).unwrap();
+        assert_eq!(parsed["colab-web"]["endpoint"], "m-s-ep1");
+        assert_eq!(parsed["colab-web"]["machine_shape"], "HIGH_RAM");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

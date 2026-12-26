@@ -89,12 +89,16 @@ export default function App() {
                 sessionName={bridge.sessionName}
                 onSessionNameChange={bridge.setSessionName}
                 sessions={bridge.sessions}
+                sessionsLoading={bridge.usageLoading}
+                adoptingEndpoint={bridge.adoptingEndpoint}
                 uptimeSeconds={bridge.uptimeSeconds}
                 gpuDetected={bridge.gpuDetected}
                 vramUsedGb={bridge.vramUsedGb}
                 vramTotalGb={bridge.vramTotalGb}
                 phase={bridge.phase}
                 isBusy={bridge.isBusy}
+                onRefreshSessions={bridge.refreshUsageAndSessions}
+                onAdoptSession={bridge.adoptSession}
                 onStartVm={bridge.startSession}
                 onOpenStopDialog={() => setStopDialogOpen(true)}
               />

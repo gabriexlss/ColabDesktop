@@ -93,10 +93,21 @@ export interface ColabUsageInfo {
 
 export interface ColabSessionItem {
   name: string;
+  endpoint: string;
+  isExternal: boolean;
   gpu: string | null;
   shape: string | null;
+  variant: string | null;
   status: string | null;
   rawLine: string;
+}
+
+export interface AdoptSessionRequest {
+  endpoint: string;
+  sessionName: string;
+  gpu?: string | null;
+  shape?: string | null;
+  variant?: string | null;
 }
 
 export interface SessionsSnapshot {
@@ -142,6 +153,10 @@ export interface ModelPreset {
 export interface StartSessionRequest {
   sessionName: string;
   reuseExistingVm: boolean;
+  existingEndpoint?: string | null;
+  existingGpu?: string | null;
+  existingShape?: string | null;
+  existingVariant?: string | null;
   gpu: GpuType;
   engine: EngineType;
   modelId: string;

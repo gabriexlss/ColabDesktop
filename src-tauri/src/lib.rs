@@ -19,6 +19,7 @@ pub fn run() {
             commands::save_presets,
             commands::fetch_colab_usage,
             commands::fetch_colab_sessions,
+            commands::adopt_colab_session,
             commands::start_vm_and_serve,
             commands::hot_swap_model,
             commands::stop_vm_session,

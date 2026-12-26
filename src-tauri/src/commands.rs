@@ -11,9 +11,9 @@ use crate::colab_runner::{
 };
 use crate::config::{resolve_app_config_dir, ConfigStore};
 use crate::models::{
-    AppSettings, BridgeEvent, ColabUsageInfo, EnvironmentInfo, HotSwapRequest, ModelPreset,
-    SaveSettingsRequest, SessionPhase, SessionsSnapshot, SettingsView, StartSessionRequest,
-    TestApiRequest, TestApiResult,
+    AdoptSessionRequest, AppSettings, BridgeEvent, ColabUsageInfo, EnvironmentInfo, HotSwapRequest,
+    ModelPreset, SaveSettingsRequest, SessionPhase, SessionsSnapshot, SettingsView,
+    StartSessionRequest, TestApiRequest, TestApiResult,
 };
 use crate::remote_scripts::{
     build_hotswap_script, build_provision_script, normalize_model_id, ProvisionParams,
@@ -198,6 +198,21 @@ pub async fn fetch_colab_sessions() -> Result<SessionsSnapshot, String> {
 }
 
 #[tauri::command]
+pub async fn adopt_colab_session(req: AdoptSessionRequest) -> Result<SessionsSnapshot, String> {
+    let (runner, _) = load_runner();
+    runner
+        .adopt_session(
+            &req.endpoint,
+            &req.session_name,
+            req.gpu.as_deref(),
+            req.shape.as_deref(),
+            req.variant.as_deref(),
+        )
+        .await?;
+    fetch_colab_sessions().await
+}
+
+#[tauri::command]
 pub async fn start_vm_and_serve(
     state: State<'_, AppState>,
     req: StartSessionRequest,
@@ -255,6 +270,39 @@ pub async fn start_vm_and_serve(
                 };
                 return Err(msg);
             }
+        } else if let Some(ep) = req
+            .existing_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = on_event.send(BridgeEvent::Phase {
+                phase: SessionPhase::Allocating,
+                detail: format!("Vinculando sessão existente '{ep}' como '{session}'"),
+            });
+            emit_log(
+                &on_event,
+                "colab",
+                "info",
+                format!(
+                    "Vinculando sessão existente '{ep}' como '{session}' e sincronizando token com o Google Colab..."
+                ),
+            );
+            let status_line = runner
+                .adopt_session(
+                    ep,
+                    &session,
+                    req.existing_gpu.as_deref(),
+                    req.existing_shape.as_deref(),
+                    req.existing_variant.as_deref(),
+                )
+                .await?;
+            emit_log(
+                &on_event,
+                "colab",
+                "success",
+                format!("Sessão vinculada com sucesso: {status_line}"),
+            );
         } else {
             emit_log(
                 &on_event,

@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { DEFAULT_PRESETS } from "@/lib/default-presets";
 import type {
+  AdoptSessionRequest,
   BridgeEvent,
   ColabUsageInfo,
   EnvironmentInfo,
@@ -139,15 +140,50 @@ export async function fetchColabUsage(): Promise<ColabUsageInfo> {
   return invoke<ColabUsageInfo>("fetch_colab_usage");
 }
 
+let previewSessions: SessionsSnapshot["sessions"] = [
+  {
+    name: "?",
+    endpoint: "m-s-preview-g4-98x",
+    isExternal: true,
+    gpu: "G4",
+    shape: "STANDARD",
+    variant: "GPU",
+    status: "Web (não vinculada)",
+    rawLine:
+      "[?] m-s-preview-g4-98x | Hardware: G4 | Shape: STANDARD | Variant: GPU",
+  },
+];
+
 export async function fetchColabSessions(): Promise<SessionsSnapshot> {
   if (!isTauriRuntime()) {
     return {
-      sessions: [],
-      rawSessionsOutput: "No active sessions.",
-      rawStatusOutput: "No active sessions.",
+      sessions: previewSessions,
+      rawSessionsOutput: previewSessions.map((s) => s.rawLine).join("\n"),
+      rawStatusOutput: "Preview mode",
     };
   }
   return invoke<SessionsSnapshot>("fetch_colab_sessions");
+}
+
+export async function adoptColabSession(
+  req: AdoptSessionRequest,
+): Promise<SessionsSnapshot> {
+  if (!isTauriRuntime()) {
+    previewSessions = [
+      {
+        name: req.sessionName,
+        endpoint: req.endpoint,
+        isExternal: false,
+        gpu: req.gpu ?? "G4",
+        shape: req.shape ?? "STANDARD",
+        variant: req.variant ?? "GPU",
+        status: "IDLE",
+        rawLine: `[${req.sessionName}] ${req.endpoint} | Hardware: ${req.gpu ?? "G4"} | Shape: ${req.shape ?? "STANDARD"} | Variant: ${req.variant ?? "GPU"}`,
+      },
+    ];
+    return fetchColabSessions();
+  }
+  return invoke<SessionsSnapshot>("adopt_colab_session", { req });
 }
 
 export async function startVmAndServe(
@@ -160,7 +196,12 @@ export async function startVmAndServe(
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     onEvent({
       event: "phase",
-      data: { phase: "allocating", detail: `Alocando ${req.gpu} (${req.sessionName})` },
+      data: {
+        phase: "allocating",
+        detail: req.reuseExistingVm
+          ? `Conectando à sessão ${req.existingEndpoint ?? req.sessionName}`
+          : `Alocando ${req.gpu} (${req.sessionName})`,
+      },
     });
     onEvent({
       event: "log",
@@ -168,7 +209,9 @@ export async function startVmAndServe(
         timestamp: now(),
         source: "colab",
         level: "info",
-        message: `Preview: colab new -s ${req.sessionName} --gpu ${req.gpu}`,
+        message: req.reuseExistingVm
+          ? `Preview: conectando à VM existente ${req.existingEndpoint ?? req.sessionName} como '${req.sessionName}'`
+          : `Preview: colab new -s ${req.sessionName} --gpu ${req.gpu}`,
       },
     });
     await sleep(600);
